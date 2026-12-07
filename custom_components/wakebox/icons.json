@@ -1,0 +1,16 @@
+{
+  "services": {
+    "upsert_alarm": {
+      "service": "mdi:alarm-plus"
+    },
+    "delete_alarm": {
+      "service": "mdi:alarm-off"
+    },
+    "skip_next": {
+      "service": "mdi:debug-step-over"
+    },
+    "timer_action": {
+      "service": "mdi:timer-cog-outline"
+    }
+  }
+}

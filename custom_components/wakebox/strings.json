@@ -1,0 +1,26 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect WakeBox Device",
+        "description": "Enter the Device ID configured in WakeBox Settings on your Android phone. Uses Home Assistant's built-in MQTT integration.",
+        "data": {
+          "device_id": "Device ID",
+          "device_name": "Device Name",
+          "topic_prefix": "MQTT Topic Prefix"
+        },
+        "data_description": {
+          "device_id": "Matches the Device ID in WakeBox Settings (e.g. phone or joel_phone).",
+          "device_name": "Friendly name shown in Home Assistant.",
+          "topic_prefix": "Root MQTT namespace used by WakeBox (default: wakebox)."
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "This WakeBox device is already configured."
+    },
+    "error": {
+      "invalid_device_id": "Device ID must contain at least one alphanumeric character."
+    }
+  }
+}

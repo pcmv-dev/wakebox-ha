@@ -1,0 +1,143 @@
+upsert_alarm:
+  name: Upsert alarm
+  description: Create or update an alarm on the WakeBox phone (queued on MQTT cmd topic).
+  fields:
+    entry_id:
+      name: Entry ID
+      description: Optional WakeBox config entry ID (defaults to first configured device).
+      selector:
+        text:
+    target_slug:
+      name: Target slug
+      description: Exposed alarm slug (e.g. "work").
+      selector:
+        text:
+    target_alarm_id:
+      name: Target alarm ID
+      selector:
+        text:
+    label:
+      name: Label
+      selector:
+        text:
+    hour:
+      name: Hour
+      selector:
+        number:
+          min: 0
+          max: 23
+    minute:
+      name: Minute
+      selector:
+        number:
+          min: 0
+          max: 59
+    enabled:
+      name: Enabled
+      selector:
+        boolean:
+    days:
+      name: Days (e.g. ["mon", "tue"])
+      selector:
+        object:
+    skip_next:
+      name: Skip next occurrence
+      selector:
+        boolean:
+    snooze_minutes:
+      name: Snooze minutes
+      selector:
+        number:
+          min: 1
+          max: 60
+    escalation_minutes:
+      name: Escalation minutes
+      selector:
+        number:
+          min: 1
+          max: 30
+    ha_enabled:
+      name: Expose to Home Assistant
+      selector:
+        boolean:
+    audio_mode:
+      name: Audio mode (ha_remote_fallback / phone_local / silent_vibrate)
+      selector:
+        text:
+
+delete_alarm:
+  name: Delete alarm
+  description: Delete an alarm on the WakeBox phone.
+  fields:
+    entry_id:
+      name: Entry ID
+      selector:
+        text:
+    target_slug:
+      name: Target slug
+      selector:
+        text:
+    target_alarm_id:
+      name: Target alarm ID
+      selector:
+        text:
+
+skip_next:
+  name: Skip next alarm
+  description: Skip or unskip the next scheduled occurrence of a repeating alarm.
+  fields:
+    entry_id:
+      name: Entry ID
+      selector:
+        text:
+    target_slug:
+      name: Target slug
+      selector:
+        text:
+    target_alarm_id:
+      name: Target alarm ID
+      selector:
+        text:
+    skip_next:
+      name: Skip next
+      default: true
+      selector:
+        boolean:
+
+timer_action:
+  name: Timer action
+  description: Start, pause, cancel, or delete a WakeBox timer.
+  fields:
+    entry_id:
+      name: Entry ID
+      selector:
+        text:
+    action:
+      name: Action (start / pause / cancel / delete)
+      required: true
+      default: start
+      selector:
+        select:
+          options:
+            - start
+            - pause
+            - cancel
+            - delete
+    target_slug:
+      name: Target timer slug
+      selector:
+        text:
+    target_timer_id:
+      name: Target timer ID
+      selector:
+        text:
+    label:
+      name: Label
+      selector:
+        text:
+    duration_s:
+      name: Duration (seconds)
+      selector:
+        number:
+          min: 60
+          max: 86340
