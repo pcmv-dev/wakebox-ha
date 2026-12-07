@@ -9,7 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from . import build_device_info
+from . import build_device_info, prune_removed_entities
 from .const import DOMAIN
 from .coordinator import WakeBoxCoordinator
 
@@ -18,15 +18,25 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coord: WakeBoxCoordinator = hass.data[DOMAIN][entry.entry_id]
-    known_slugs: set[str] = set()
+    active_entities: dict[str, WakeBoxAlarmTime] = {}
 
     @callback
     def _sync_times() -> None:
+        if coord.has_state:
+            prune_removed_entities(
+                hass,
+                entry.entry_id,
+                "time",
+                (f"{entry.entry_id}_alarm_time_",),
+                set(coord.exposed_alarms.keys()),
+                active_entities,
+            )
         new_entities: list[TimeEntity] = []
         for slug in list(coord.exposed_alarms.keys()):
-            if slug not in known_slugs:
-                known_slugs.add(slug)
-                new_entities.append(WakeBoxAlarmTime(coord, slug))
+            if slug not in active_entities:
+                ent = WakeBoxAlarmTime(coord, slug)
+                active_entities[slug] = ent
+                new_entities.append(ent)
         if new_entities:
             async_add_entities(new_entities)
 

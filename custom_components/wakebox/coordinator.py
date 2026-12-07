@@ -114,6 +114,7 @@ class WakeBoxCoordinator:
         self.topic_prefix: str = entry.data.get(CONF_TOPIC_PREFIX, DEFAULT_TOPIC_PREFIX)
 
         # Top-level state
+        self.has_state: bool = False
         self.state: str = "idle"
         self.ringing: bool = False
         self.next_alarm: datetime | None = None
@@ -267,6 +268,8 @@ class WakeBoxCoordinator:
     @callback
     def apply_state_payload(self, data: dict[str, Any]) -> None:
         """Apply an incoming state snapshot from WakeBox Android."""
+        first_state = not self.has_state
+        self.has_state = True
         self.state = str(data.get("state") or "idle")
         self.ringing = bool(data.get("ringing", False))
         self.next_alarm = dt_util.parse_datetime(str(data["next_alarm"])) if data.get("next_alarm") else None
@@ -306,7 +309,7 @@ class WakeBoxCoordinator:
                     entities_changed = True
                 self.exposed_timers = new_timers
 
-        self._notify(entities_changed=entities_changed)
+        self._notify(entities_changed=entities_changed or first_state)
 
     @callback
     def apply_health_payload(self, data: dict[str, Any]) -> None:

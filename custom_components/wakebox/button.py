@@ -7,7 +7,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from . import build_device_info
+from . import build_device_info, prune_removed_entities
 from .const import DOMAIN
 from .coordinator import WakeBoxCoordinator
 
@@ -16,26 +16,55 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     coord: WakeBoxCoordinator = hass.data[DOMAIN][entry.entry_id]
-    known_alarms: set[str] = set()
-    known_timers: set[str] = set()
+    active_alarms: dict[str, WakeBoxSkipNextButton] = {}
+    active_timers: dict[str, list[WakeBoxTimerButton]] = {}
 
     @callback
     def _sync_buttons() -> None:
+        if coord.has_state:
+            prune_removed_entities(
+                hass,
+                entry.entry_id,
+                "button",
+                (f"{entry.entry_id}_alarm_skip_",),
+                set(coord.exposed_alarms.keys()),
+                active_alarms,
+            )
+            # Timers have 3 buttons per slug (start, pause, cancel)
+            active_timer_slugs = set(coord.exposed_timers.keys())
+            for slug in list(active_timers.keys()):
+                if slug not in active_timer_slugs:
+                    for btn in active_timers.pop(slug):
+                        if btn.entity_id:
+                            hass.async_create_task(btn.async_remove(force_remove=True))
+            prune_removed_entities(
+                hass,
+                entry.entry_id,
+                "button",
+                (
+                    f"{entry.entry_id}_timer_start_",
+                    f"{entry.entry_id}_timer_pause_",
+                    f"{entry.entry_id}_timer_cancel_",
+                ),
+                active_timer_slugs,
+                {},
+            )
+
         new_entities: list[ButtonEntity] = []
         for slug in list(coord.exposed_alarms.keys()):
-            if slug not in known_alarms:
-                known_alarms.add(slug)
-                new_entities.append(WakeBoxSkipNextButton(coord, slug))
+            if slug not in active_alarms:
+                ent = WakeBoxSkipNextButton(coord, slug)
+                active_alarms[slug] = ent
+                new_entities.append(ent)
         for slug in list(coord.exposed_timers.keys()):
-            if slug not in known_timers:
-                known_timers.add(slug)
-                new_entities.extend(
-                    [
-                        WakeBoxTimerButton(coord, slug, "start", "Start", "mdi:play"),
-                        WakeBoxTimerButton(coord, slug, "pause", "Pause", "mdi:pause"),
-                        WakeBoxTimerButton(coord, slug, "cancel", "Cancel", "mdi:stop"),
-                    ]
-                )
+            if slug not in active_timers:
+                btns = [
+                    WakeBoxTimerButton(coord, slug, "start", "Start", "mdi:play"),
+                    WakeBoxTimerButton(coord, slug, "pause", "Pause", "mdi:pause"),
+                    WakeBoxTimerButton(coord, slug, "cancel", "Cancel", "mdi:stop"),
+                ]
+                active_timers[slug] = btns
+                new_entities.extend(btns)
         if new_entities:
             async_add_entities(new_entities)
 

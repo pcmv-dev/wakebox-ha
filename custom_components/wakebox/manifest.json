@@ -7,5 +7,5 @@
   "documentation": "https://github.com/pcmv-dev/wakebox-ha",
   "iot_class": "local_push",
   "issue_tracker": "https://github.com/pcmv-dev/wakebox-ha/issues",
-  "version": "0.1.0"
+  "version": "0.1.1"
 }

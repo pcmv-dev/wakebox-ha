@@ -35,6 +35,9 @@ def _install_ha_stubs() -> list[dict[str, Any]]:
     ha_helpers = types.ModuleType("homeassistant.helpers")
     ha_dev_reg = types.ModuleType("homeassistant.helpers.device_registry")
     ha_dev_reg.DeviceInfo = dict
+    ha_ent_reg = types.ModuleType("homeassistant.helpers.entity_registry")
+    ha_ent_reg.async_get = lambda hass: types.SimpleNamespace(async_remove=lambda eid: None)
+    ha_ent_reg.async_entries_for_config_entry = lambda reg, entry_id: []
 
     ha_config_entries = types.ModuleType("homeassistant.config_entries")
     ha_config_entries.ConfigEntry = object
@@ -57,6 +60,7 @@ def _install_ha_stubs() -> list[dict[str, Any]]:
     sys.modules["homeassistant.core"] = ha_core
     sys.modules["homeassistant.helpers"] = ha_helpers
     sys.modules["homeassistant.helpers.device_registry"] = ha_dev_reg
+    sys.modules["homeassistant.helpers.entity_registry"] = ha_ent_reg
     sys.modules["homeassistant.config_entries"] = ha_config_entries
     sys.modules["homeassistant.components"] = ha_components
     sys.modules["homeassistant.components.mqtt"] = ha_mqtt
@@ -175,6 +179,32 @@ class WakeBoxCoordinatorTests(unittest.TestCase):
         # Clearing cmd topic clears pending_commands
         self.coord._on_cmd_msg(types.SimpleNamespace(payload=""))
         self.assertEqual(len(self.coord.pending_commands), 0)
+
+    def test_removing_alarm_notifies_entity_list_listeners(self) -> None:
+        changes: list[bool] = []
+        self.coord.add_entity_list_listener(lambda: changes.append(True))
+        self.coord.apply_state_payload(
+            {
+                "state": "idle",
+                "exposed_alarms": {
+                    "work": {"id": "alarm_work", "label": "Work", "hour": 5, "minute": 30, "enabled": True},
+                    "nap": {"id": "alarm_nap", "label": "Nap", "hour": 14, "minute": 0, "enabled": True},
+                },
+            }
+        )
+        self.assertEqual(len(changes), 1)
+
+        # Delete "nap" on phone
+        self.coord.apply_state_payload(
+            {
+                "state": "idle",
+                "exposed_alarms": {
+                    "work": {"id": "alarm_work", "label": "Work", "hour": 5, "minute": 30, "enabled": True},
+                },
+            }
+        )
+        self.assertEqual(len(changes), 2)
+        self.assertNotIn("nap", self.coord.exposed_alarms)
 
 
 if __name__ == "__main__":

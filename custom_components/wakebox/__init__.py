@@ -6,6 +6,7 @@ from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import DOMAIN, PLATFORMS, VERSION
@@ -23,6 +24,33 @@ def build_device_info(coordinator: WakeBoxCoordinator) -> DeviceInfo:
         model="WakeBox Android",
         sw_version=coordinator.app_version or VERSION,
     )
+
+
+def prune_removed_entities(
+    hass: HomeAssistant,
+    entry_id: str,
+    domain: str,
+    unique_id_prefixes: tuple[str, ...],
+    active_slugs: set[str],
+    active_entities: dict[str, Any],
+) -> None:
+    """Remove entities whose alarm/timer slug no longer exists in WakeBox."""
+    for slug in list(active_entities.keys()):
+        if slug not in active_slugs:
+            entity = active_entities.pop(slug)
+            if entity.entity_id:
+                hass.async_create_task(entity.async_remove(force_remove=True))
+
+    ent_reg = er.async_get(hass)
+    for reg_entry in list(er.async_entries_for_config_entry(ent_reg, entry_id)):
+        if reg_entry.domain != domain:
+            continue
+        for prefix in unique_id_prefixes:
+            if reg_entry.unique_id.startswith(prefix):
+                slug = reg_entry.unique_id[len(prefix) :]
+                if slug not in active_slugs:
+                    ent_reg.async_remove(reg_entry.entity_id)
+                break
 
 
 def _resolve_coordinator(hass: HomeAssistant, entry_id: str | None) -> WakeBoxCoordinator | None:

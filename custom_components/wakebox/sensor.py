@@ -11,7 +11,7 @@ from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-from . import build_device_info
+from . import build_device_info, prune_removed_entities
 from .const import DOMAIN
 from .coordinator import WakeBoxCoordinator
 
@@ -33,20 +33,39 @@ async def async_setup_entry(
         ]
     )
 
-    known_alarms: set[str] = set()
-    known_timers: set[str] = set()
+    active_alarms: dict[str, WakeBoxExposedAlarmSensor] = {}
+    active_timers: dict[str, WakeBoxExposedTimerSensor] = {}
 
     @callback
     def _sync_dynamic_sensors() -> None:
+        if coord.has_state:
+            prune_removed_entities(
+                hass,
+                entry.entry_id,
+                "sensor",
+                (f"{entry.entry_id}_alarm_next_",),
+                set(coord.exposed_alarms.keys()),
+                active_alarms,
+            )
+            prune_removed_entities(
+                hass,
+                entry.entry_id,
+                "sensor",
+                (f"{entry.entry_id}_timer_",),
+                set(coord.exposed_timers.keys()),
+                active_timers,
+            )
         new_entities: list[SensorEntity] = []
         for slug in list(coord.exposed_alarms.keys()):
-            if slug not in known_alarms:
-                known_alarms.add(slug)
-                new_entities.append(WakeBoxExposedAlarmSensor(coord, slug))
+            if slug not in active_alarms:
+                ent = WakeBoxExposedAlarmSensor(coord, slug)
+                active_alarms[slug] = ent
+                new_entities.append(ent)
         for slug in list(coord.exposed_timers.keys()):
-            if slug not in known_timers:
-                known_timers.add(slug)
-                new_entities.append(WakeBoxExposedTimerSensor(coord, slug))
+            if slug not in active_timers:
+                ent = WakeBoxExposedTimerSensor(coord, slug)
+                active_timers[slug] = ent
+                new_entities.append(ent)
         if new_entities:
             async_add_entities(new_entities)
 
