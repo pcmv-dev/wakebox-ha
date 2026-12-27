@@ -3,10 +3,11 @@ upsert_alarm:
   description: Create or update an alarm on the WakeBox phone (queued on MQTT cmd topic).
   fields:
     entry_id:
-      name: Entry ID
-      description: Optional WakeBox config entry ID (defaults to first configured device).
+      name: Device
+      description: WakeBox phone to send to (defaults to the first one).
       selector:
-        text:
+        config_entry:
+          integration: wakebox
     target_slug:
       name: Target slug
       description: Exposed alarm slug (e.g. "work").
@@ -70,9 +71,10 @@ delete_alarm:
   description: Delete an alarm on the WakeBox phone.
   fields:
     entry_id:
-      name: Entry ID
+      name: Device
       selector:
-        text:
+        config_entry:
+          integration: wakebox
     target_slug:
       name: Target slug
       selector:
@@ -87,9 +89,10 @@ skip_next:
   description: Skip or unskip the next scheduled occurrence of a repeating alarm.
   fields:
     entry_id:
-      name: Entry ID
+      name: Device
       selector:
-        text:
+        config_entry:
+          integration: wakebox
     target_slug:
       name: Target slug
       selector:
@@ -100,6 +103,7 @@ skip_next:
         text:
     skip_next:
       name: Skip next
+      description: Leave out to flip the current setting.
       default: true
       selector:
         boolean:
@@ -109,9 +113,10 @@ timer_action:
   description: Start, pause, cancel, or delete a WakeBox timer.
   fields:
     entry_id:
-      name: Entry ID
+      name: Device
       selector:
-        text:
+        config_entry:
+          integration: wakebox
     action:
       name: Action (start / pause / cancel / delete)
       required: true

@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
+import voluptuous as vol
+
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.helpers import entity_registry as er
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 
 from .const import DOMAIN, PLATFORMS, VERSION
@@ -53,75 +56,90 @@ def prune_removed_entities(
                 break
 
 
-def _resolve_coordinator(hass: HomeAssistant, entry_id: str | None) -> WakeBoxCoordinator | None:
+def _resolve_coordinator(hass: HomeAssistant, entry_id: str | None) -> WakeBoxCoordinator:
     entries: dict[str, WakeBoxCoordinator] = hass.data.get(DOMAIN, {})
-    if entry_id and entry_id in entries:
+    if entry_id:
+        if entry_id not in entries:
+            # Never fall back: the command would reach another phone.
+            raise ServiceValidationError(f"No loaded WakeBox entry with ID '{entry_id}'")
         return entries[entry_id]
-    return next(iter(entries.values()), None)
+    if not entries:
+        raise ServiceValidationError("No WakeBox device is loaded")
+    return next(iter(entries.values()))
+
+
+_WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+_AUDIO_MODES = ["ha_remote_fallback", "phone_local", "silent_vibrate"]
+
+
+def _int_in(low: int, high: int) -> vol.All:
+    return vol.All(vol.Coerce(int), vol.Range(min=low, max=high))
+
+
+def _text(value: Any) -> str:
+    return vol.All(cv.string, vol.Strip, vol.Length(min=1))(value)
+
+
+def _weekday(value: Any) -> str:
+    day = cv.string(value).strip().lower()[:3]
+    return vol.In(_WEEKDAYS)(day)
+
+
+_ENTRY = {vol.Optional("entry_id"): cv.string}
+_ALARM_TARGET = {
+    **_ENTRY,
+    vol.Optional("target_slug"): _text,
+    vol.Optional("target_alarm_id"): _text,
+}
+
+# A value the phone cannot read is rejected here, where the caller can see it.
+_SCHEMAS: dict[str, vol.Schema] = {
+    "upsert_alarm": vol.Schema(
+        {
+            **_ALARM_TARGET,
+            vol.Optional("label"): _text,
+            vol.Optional("hour"): _int_in(0, 23),
+            vol.Optional("minute"): _int_in(0, 59),
+            vol.Optional("enabled"): cv.boolean,
+            vol.Optional("days"): vol.All(cv.ensure_list, [_weekday]),
+            vol.Optional("skip_next"): cv.boolean,
+            vol.Optional("snooze_minutes"): _int_in(1, 60),
+            vol.Optional("escalation_minutes"): _int_in(1, 30),
+            vol.Optional("ha_enabled"): cv.boolean,
+            vol.Optional("audio_mode"): vol.In(_AUDIO_MODES),
+        }
+    ),
+    "delete_alarm": vol.Schema(_ALARM_TARGET),
+    "skip_next": vol.Schema({**_ALARM_TARGET, vol.Optional("skip_next"): cv.boolean}),
+    "timer_action": vol.Schema(
+        {
+            **_ENTRY,
+            vol.Optional("action", default="start"): vol.All(
+                cv.string, vol.Lower, vol.In(["start", "pause", "cancel", "delete"])
+            ),
+            vol.Optional("target_slug"): _text,
+            vol.Optional("target_timer_id"): _text,
+            vol.Optional("label"): _text,
+            vol.Optional("duration_s"): _int_in(60, 86340),
+        }
+    ),
+}
 
 
 async def _async_register_services(hass: HomeAssistant) -> None:
     if hass.data.get(_SERVICES_REGISTERED_KEY):
         return
 
-    async def handle_upsert_alarm(call: ServiceCall) -> None:
-        coord = _resolve_coordinator(hass, call.data.get("entry_id"))
-        if not coord:
-            return
-        cmd: dict[str, Any] = {"action": "upsert_alarm"}
-        for key in (
-            "target_slug",
-            "target_alarm_id",
-            "label",
-            "hour",
-            "minute",
-            "enabled",
-            "days",
-            "skip_next",
-            "snooze_minutes",
-            "escalation_minutes",
-            "ha_enabled",
-            "audio_mode",
-        ):
-            if key in call.data:
-                cmd[key] = call.data[key]
-        await coord.async_queue_command(cmd)
+    async def handle(call: ServiceCall) -> None:
+        data = dict(call.data)
+        coord = _resolve_coordinator(hass, data.pop("entry_id", None))
+        action = call.service
+        if action == "timer_action":
+            action = f"timer_{data.pop('action')}"
+        await coord.async_queue_command({"action": action, **data})
 
-    async def handle_delete_alarm(call: ServiceCall) -> None:
-        coord = _resolve_coordinator(hass, call.data.get("entry_id"))
-        if not coord:
-            return
-        cmd: dict[str, Any] = {"action": "delete_alarm"}
-        for key in ("target_slug", "target_alarm_id"):
-            if key in call.data:
-                cmd[key] = call.data[key]
-        await coord.async_queue_command(cmd)
-
-    async def handle_skip_next(call: ServiceCall) -> None:
-        coord = _resolve_coordinator(hass, call.data.get("entry_id"))
-        if not coord:
-            return
-        cmd: dict[str, Any] = {"action": "skip_next"}
-        for key in ("target_slug", "target_alarm_id", "skip_next"):
-            if key in call.data:
-                cmd[key] = call.data[key]
-        await coord.async_queue_command(cmd)
-
-    async def handle_timer_action(call: ServiceCall) -> None:
-        coord = _resolve_coordinator(hass, call.data.get("entry_id"))
-        if not coord:
-            return
-        action = str(call.data.get("action") or "start").lower()
-        cmd: dict[str, Any] = {"action": f"timer_{action}"}
-        for key in ("target_slug", "target_timer_id", "label", "duration_s"):
-            if key in call.data:
-                cmd[key] = call.data[key]
-        await coord.async_queue_command(cmd)
-
-    hass.services.async_register(DOMAIN, "upsert_alarm", handle_upsert_alarm)
-    hass.services.async_register(DOMAIN, "delete_alarm", handle_delete_alarm)
-    hass.services.async_register(DOMAIN, "skip_next", handle_skip_next)
-    hass.services.async_register(DOMAIN, "timer_action", handle_timer_action)
+    for service, schema in _SCHEMAS.items():
+        hass.services.async_register(DOMAIN, service, handle, schema=schema)
     hass.data[_SERVICES_REGISTERED_KEY] = True
 
 

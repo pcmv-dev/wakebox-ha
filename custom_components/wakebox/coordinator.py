@@ -4,15 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import logging
+import re
 from typing import Any
 import uuid
 
 from homeassistant.components import mqtt
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -24,6 +26,28 @@ from .const import (
 )
 
 _LOGGER = logging.getLogger(__name__)
+
+# The app publishes at most this many alarms and timers in its state snapshot.
+MAX_EXPOSED = 5
+
+
+def sensor_slug(label: str) -> str:
+    """Return the slug WakeBox derives from a label (Alarm.sensorSlugFor)."""
+    slug = re.sub(r"[^a-z0-9]+", "_", label.strip().lower()).strip("_")
+    return slug[:32].strip("_")
+
+
+def parse_commands(payload: str) -> list[dict[str, Any]]:
+    """Parse a cmd payload: one command, a list, or {"commands": [...]}."""
+    try:
+        data = json.loads(payload)
+    except ValueError:
+        return []
+    if isinstance(data, dict):
+        data = data["commands"] if isinstance(data.get("commands"), list) else [data]
+    if not isinstance(data, list):
+        return []
+    return [item for item in data if isinstance(item, dict) and item.get("action")]
 
 
 @dataclass
@@ -259,11 +283,38 @@ class WakeBoxCoordinator:
 
     @callback
     def _on_cmd_msg(self, msg: Any) -> None:
-        """When the phone clears wakebox/<device_id>/cmd with '', clear pending_commands."""
-        payload = (msg.payload or "").strip() if isinstance(msg.payload, str) else ""
-        if not payload and self.pending_commands:
-            self.pending_commands.clear()
-            self._notify()
+        """Mirror the retained cmd topic, which holds the commands the phone has not taken.
+
+        A blank payload means the phone applied them. Anything else includes the batch
+        retained on the broker from before a restart or reload, which the next publish
+        would otherwise overwrite.
+        """
+        payload = msg.payload.strip() if isinstance(msg.payload, str) else ""
+        if not payload:
+            if self.pending_commands:
+                self.pending_commands.clear()
+                self._notify()
+            return
+
+        known = {cmd.get("command_id") for cmd in self.pending_commands}
+        restored = [
+            cmd for cmd in parse_commands(payload) if cmd.get("command_id") not in known
+        ]
+        if not restored:
+            return
+        # What the broker holds is older than anything queued since.
+        self.pending_commands[:0] = restored
+        self._notify(entities_changed=self._apply_pending(restored))
+
+    def _apply_pending(self, commands: list[dict[str, Any]]) -> bool:
+        """Lay queued commands over the current records."""
+        entities_changed = False
+        for cmd in commands:
+            try:
+                entities_changed |= self._apply_optimistic_command(cmd)
+            except (TypeError, ValueError):
+                _LOGGER.warning("Ignoring malformed WakeBox command: %s", cmd)
+        return entities_changed
 
     @callback
     def apply_state_payload(self, data: dict[str, Any]) -> None:
@@ -285,29 +336,24 @@ class WakeBoxCoordinator:
         self.audio_source = str(data.get("audio_source") or "none")
         self.updated_at = dt_util.parse_datetime(str(data["updated_at"])) if data.get("updated_at") else None
 
-        entities_changed = False
-        if not self.pending_commands:
-            raw_alarms = data.get("exposed_alarms")
-            if isinstance(raw_alarms, dict):
-                new_alarms = {
-                    str(slug): WakeBoxAlarmRecord.from_dict(str(slug), item)
-                    for slug, item in raw_alarms.items()
-                    if isinstance(item, dict)
-                }
-                if set(new_alarms.keys()) != set(self.exposed_alarms.keys()):
-                    entities_changed = True
-                self.exposed_alarms = new_alarms
-
-            raw_timers = data.get("exposed_timers")
-            if isinstance(raw_timers, dict):
-                new_timers = {
-                    str(slug): WakeBoxTimerRecord.from_dict(str(slug), item)
-                    for slug, item in raw_timers.items()
-                    if isinstance(item, dict)
-                }
-                if set(new_timers.keys()) != set(self.exposed_timers.keys()):
-                    entities_changed = True
-                self.exposed_timers = new_timers
+        old_slugs = (set(self.exposed_alarms), set(self.exposed_timers))
+        raw_alarms = data.get("exposed_alarms")
+        if isinstance(raw_alarms, dict):
+            self.exposed_alarms = {
+                str(slug): WakeBoxAlarmRecord.from_dict(str(slug), item)
+                for slug, item in raw_alarms.items()
+                if isinstance(item, dict)
+            }
+        raw_timers = data.get("exposed_timers")
+        if isinstance(raw_timers, dict):
+            self.exposed_timers = {
+                str(slug): WakeBoxTimerRecord.from_dict(str(slug), item)
+                for slug, item in raw_timers.items()
+                if isinstance(item, dict)
+            }
+        # The phone has not taken these yet, so keep showing them on top of its state.
+        self._apply_pending(self.pending_commands)
+        entities_changed = old_slugs != (set(self.exposed_alarms), set(self.exposed_timers))
 
         self._notify(entities_changed=entities_changed or first_state)
 
@@ -327,7 +373,11 @@ class WakeBoxCoordinator:
 
     async def async_queue_command(self, cmd: dict[str, Any]) -> None:
         """Queue a command, apply optimistic local update, and publish batch to MQTT cmd topic."""
-        cmd_with_id = {"command_id": uuid.uuid4().hex[:8], **cmd}
+        cmd_with_id = {
+            "command_id": uuid.uuid4().hex[:8],
+            "queued_at": dt_util.utcnow().isoformat(),
+            **self._prepare_command(cmd),
+        }
         entities_changed = self._apply_optimistic_command(cmd_with_id)
         self.pending_commands.append(cmd_with_id)
         self._notify(entities_changed=entities_changed)
@@ -340,6 +390,37 @@ class WakeBoxCoordinator:
             qos=1,
             retain=True,
         )
+
+    def _prepare_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
+        """Fill in what the phone would otherwise decide differently from HA."""
+        cmd = dict(cmd)
+        action = cmd.get("action")
+        slug = cmd.get("target_slug")
+
+        if action == "skip_next" and "skip_next" not in cmd:
+            # Send the wanted value: a toggle applied twice would undo itself.
+            alarm = self._find_alarm(slug, cmd.get("target_alarm_id"))
+            cmd["skip_next"] = not alarm.skipped if alarm else True
+
+        if slug:
+            creates = (
+                action == "upsert_alarm"
+                and "hour" in cmd
+                and self._find_alarm(slug, cmd.get("target_alarm_id")) is None
+            ) or (
+                action == "timer_start"
+                and "duration_s" in cmd
+                and self._find_timer(slug, cmd.get("target_timer_id")) is None
+            )
+            if creates:
+                # The phone derives a new item's slug from its label.
+                label = str(cmd.setdefault("label", slug))
+                if sensor_slug(label) != slug:
+                    raise ServiceValidationError(
+                        f"A new item labelled '{label}' gets the slug "
+                        f"'{sensor_slug(label)}', not '{slug}'. Make target_slug and label match."
+                    )
+        return cmd
 
     def _apply_optimistic_command(self, cmd: dict[str, Any]) -> bool:
         """Update local state optimistically so HA UI responds immediately."""
@@ -354,44 +435,62 @@ class WakeBoxCoordinator:
 
         if action == "toggle_alarm" and target_alarm is not None and "enabled" in cmd:
             target_alarm.enabled = bool(cmd["enabled"])
-        elif action == "skip_next" and target_alarm is not None:
-            target_alarm.skipped = bool(cmd.get("skip_next", not target_alarm.skipped))
+        elif action == "skip_next" and target_alarm is not None and "skip_next" in cmd:
+            target_alarm.skipped = bool(cmd["skip_next"])
         elif action == "upsert_alarm":
             if target_alarm is not None:
-                if "hour" in cmd and cmd["hour"] is not None:
+                if cmd.get("hour") is not None:
                     target_alarm.hour = max(0, min(23, int(cmd["hour"])))
-                if "minute" in cmd and cmd["minute"] is not None:
+                if cmd.get("minute") is not None:
                     target_alarm.minute = max(0, min(59, int(cmd["minute"])))
-                if "enabled" in cmd and cmd["enabled"] is not None:
+                if cmd.get("enabled") is not None:
                     target_alarm.enabled = bool(cmd["enabled"])
-                if "label" in cmd and cmd["label"] is not None:
+                if cmd.get("label") is not None:
                     target_alarm.label = str(cmd["label"])
-                if "days" in cmd and isinstance(cmd["days"], list):
+                if isinstance(cmd.get("days"), list):
                     target_alarm.days = [str(d) for d in cmd["days"]]
-                if "skip_next" in cmd and cmd["skip_next"] is not None:
+                if cmd.get("skip_next") is not None:
                     target_alarm.skipped = bool(cmd["skip_next"])
-            elif slug:
-                self.exposed_alarms[str(slug)] = WakeBoxAlarmRecord(
-                    slug=str(slug),
-                    alarm_id=str(alarm_id or ""),
-                    label=str(cmd.get("label") or slug),
-                    hour=max(0, min(23, int(cmd.get("hour") or 7))),
-                    minute=max(0, min(59, int(cmd.get("minute") or 0))),
-                    enabled=bool(cmd.get("enabled", True)),
+            elif (
+                slug
+                # Without an hour the phone creates nothing.
+                and cmd.get("hour") is not None
+                and cmd.get("ha_enabled", True)
+                # With a full list the slug may be an alarm the phone does not report.
+                and len(self.exposed_alarms) < MAX_EXPOSED
+            ):
+                data = {key: value for key, value in cmd.items() if key != "skip_next"}
+                data["id"] = alarm_id
+                self.exposed_alarms[str(slug)] = WakeBoxAlarmRecord.from_dict(
+                    str(slug), {"minute": 0, **data}
                 )
                 entities_changed = True
         elif action == "delete_alarm" and target_alarm is not None:
             self.exposed_alarms.pop(target_alarm.slug, None)
             entities_changed = True
         elif action == "timer_start" and target_timer is not None:
-            target_timer.status = "running"
-            if "duration_s" in cmd and cmd["duration_s"] is not None:
+            if cmd.get("duration_s") is not None:
                 target_timer.duration_s = int(cmd["duration_s"])
+                seconds = target_timer.duration_s
+            elif target_timer.status == "paused" and target_timer.remaining_s:
+                seconds = target_timer.remaining_s
+            else:
+                seconds = target_timer.duration_s
+            # Counted from when it was queued, so re-applying does not push it back.
+            queued = dt_util.parse_datetime(str(cmd.get("queued_at") or "")) or dt_util.utcnow()
+            target_timer.status = "running"
+            target_timer.ends_at = queued + timedelta(seconds=seconds)
         elif action == "timer_pause" and target_timer is not None:
-            target_timer.status = "paused"
+            if target_timer.status == "running":
+                if target_timer.ends_at is not None:
+                    left = (target_timer.ends_at - dt_util.utcnow()).total_seconds()
+                    target_timer.remaining_s = max(1, int(left))
+                target_timer.status = "paused"
+                target_timer.ends_at = None
         elif action == "timer_cancel" and target_timer is not None:
             target_timer.status = "idle"
             target_timer.ends_at = None
+            target_timer.remaining_s = None
         elif action == "timer_delete" and target_timer is not None:
             self.exposed_timers.pop(target_timer.slug, None)
             entities_changed = True
@@ -399,19 +498,20 @@ class WakeBoxCoordinator:
         return entities_changed
 
     def _find_alarm(self, slug: str | None, alarm_id: str | None) -> WakeBoxAlarmRecord | None:
-        if slug and slug in self.exposed_alarms:
-            return self.exposed_alarms[slug]
+        # Same order as the app: id first, then slug.
         if alarm_id:
             for rec in self.exposed_alarms.values():
                 if rec.alarm_id == alarm_id:
                     return rec
+        if slug and slug in self.exposed_alarms:
+            return self.exposed_alarms[slug]
         return None
 
     def _find_timer(self, slug: str | None, timer_id: str | None) -> WakeBoxTimerRecord | None:
-        if slug and slug in self.exposed_timers:
-            return self.exposed_timers[slug]
         if timer_id:
             for rec in self.exposed_timers.values():
                 if rec.timer_id == timer_id:
                     return rec
+        if slug and slug in self.exposed_timers:
+            return self.exposed_timers[slug]
         return None

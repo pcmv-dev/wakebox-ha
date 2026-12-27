@@ -46,6 +46,19 @@ Official Home Assistant custom integration for **[WakeBox](https://github.com/pc
 | `wakebox.skip_next` | Skip or unskip the next scheduled occurrence of a repeating alarm. |
 | `wakebox.timer_action` | `start`, `pause`, `cancel`, or `delete` a WakeBox timer. |
 
+Values the phone could not read are refused with an error. `entry_id` picks the phone; leave it out to use the first one. When `upsert_alarm` or `timer_action` creates something new, its slug comes from its label, so `label` must match `target_slug` (or be left out, which uses the slug as the label).
+
+---
+
+## Tests
+
+With Python 3.14:
+
+```bash
+pip install -r requirements_test.txt
+pytest
+```
+
 ---
 
 ## License
