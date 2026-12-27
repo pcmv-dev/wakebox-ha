@@ -5,7 +5,7 @@ from __future__ import annotations
 from homeassistant.const import Platform
 
 DOMAIN = "wakebox"
-VERSION = "0.1.1"
+VERSION = "0.2.0"
 
 PLATFORMS: list[Platform] = [
     Platform.SENSOR,
